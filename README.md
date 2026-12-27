@@ -4,7 +4,7 @@
 
 Deep links, install attribution and in-app events for your Android app.
 
-**1.0.0** · Android API 21+ · [MIT](LICENSE)
+**1.1.0** · Android API 21+ · [MIT](LICENSE)
 
 [Step-by-step setup](QUICKSTART.md) · [Your dashboard values](SETUP.md) · [API reference](#api-reference) · [Support](mailto:support@appy.to)
 
@@ -18,11 +18,11 @@ Replace `YOUR_PUBLISHABLE_KEY` and `your-app.appy.to` below with those two value
 
 ### 2. Install
 
-Add the SDK from [Maven Central](https://central.sonatype.com/artifact/to.appy/appy-sdk/1.0.0) to your app module's `build.gradle.kts`:
+Add the SDK from [Maven Central](https://central.sonatype.com/artifact/to.appy/appy-sdk/1.1.0) to your app module's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("to.appy:appy-sdk:1.0.0")
+    implementation("to.appy:appy-sdk:1.1.0")
 }
 ```
 
@@ -83,13 +83,13 @@ Add the SDK from Maven Central in your app module's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("to.appy:appy-sdk:1.0.0")
+    implementation("to.appy:appy-sdk:1.1.0")
 }
 ```
 
 Ensure both `google()` and `mavenCentral()` are present in your dependency repositories. Gradle resolves the Google Install Referrer and Kotlin standard library dependencies automatically.
 
-A [manual AAR download](https://github.com/appy-to/appy-android-sdk/releases/tag/1.0.0) is also available. Local AAR integrations must declare `com.android.installreferrer:installreferrer:2.2` and `org.jetbrains.kotlin:kotlin-stdlib:2.0.21` explicitly.
+A [manual AAR download](https://github.com/appy-to/appy-android-sdk/releases/tag/1.1.0) is also available. Local AAR integrations must declare `com.android.installreferrer:installreferrer:2.2` and `org.jetbrains.kotlin:kotlin-stdlib:2.0.21` explicitly.
 
 No ProGuard or R8 rules are needed. The manifest merges `android.permission.INTERNET` and two `<queries>` entries, which keep the Play Store's install referrer service and AppGallery's attribution provider visible on Android 11 and newer:
 
@@ -477,7 +477,7 @@ If your backend also sends the purchase as a server event through `POST /v1/apps
 
 The SDK sends: the install id (a random UUID in app-private storage, reset when app data is cleared), the Appy link URL that opened the app, the raw install referrer and the store it came from (first launch only), the user id if set, device platform, OS version, model and locale, and the app's package name, version name, version code and installing store's package name, plus the events you track. It does not read the advertising ID (no `AD_ID` permission needed), Android ID, hardware identifiers, location, contacts, installed apps or clipboard. All requests use HTTPS.
 
-`Appy.isTrackingEnabled = false` is stored across restarts. While it is off, queued events are deleted and new ones dropped, and no launch open, install referrer read or deferred deep link lookup happens, so the first-launch result waits. Links that open the app still resolve: the SDK sends the URL with `trackingEnabled: false` and without the user id, and Appy stores nothing about that open. Setting it back to `true` sends the launch open that was skipped in this process, with the install referrer on a first launch.
+`Appy.isTrackingEnabled = false` is stored across restarts. While it is off, queued events are deleted and new ones dropped, and no launch open, install referrer read or deferred deep link lookup happens, so the first-launch result waits. Links that open the app still resolve: the SDK sends the URL with `trackingEnabled: false` and without the user id, without creating a measured open. The SDK skips Meta referrer collection while tracking is off. Setting it back to `true` sends the launch open that was skipped in this process, with the install referrer on a first launch.
 
 For the Play Data safety form, consider "Device or other IDs" (the install id), "App activity" (opens and events), "User IDs" (if you call `setUserId`) and "Purchase history" (if you track revenue), with purposes such as Analytics and App functionality, encrypted in transit. Your answers depend on your own use of the data. [Privacy labels](https://appy.to/docs/sdk/privacy-labels) lists the answers for Google Play and App Store Connect with strict and standard attribution, and [How attribution works](https://appy.to/docs/attribution) lists what Appy stores and for how long.
 
@@ -512,7 +512,7 @@ void onAnalyticsConsentGiven() {
 }
 ```
 
-- Nothing is sent before consent: no launch open, no install referrer read, no events. Events tracked meanwhile are dropped, not held. A link that opens the app still resolves, untracked, as described above.
+- Before analytics consent, the SDK skips the measured launch, install referrer and events. Events tracked meanwhile are dropped, not held. A link that opens the app still resolves, untracked, as described above.
 - When it turns `true`, the first-launch lookup starts: the SDK reads the install referrer, sends the launch open, and the deep link listener receives the first-launch result within `deferredDeepLinkTimeoutMillis`, counted from that moment. Consent given on the first screen still yields the deferred link.
 - The value is stored, so this also works when the user agrees only on a later launch: the first-launch lookup waits until then.
 
@@ -572,11 +572,30 @@ The SDK uses the Kotlin standard library and Google Play Install Referrer. It do
 
 The release AAR contains Appy code; a local AAR does not include its external dependencies. Follow the dependency list in [Requirements and installation](#requirements-and-installation). For data collection and consent controls, see [User id, privacy and opt-out](#user-id-privacy-and-opt-out).
 
+## Verify purchases in 1.1.0
+
+In a test app, track `purchase` twice with different `deduplicationId` values, `order-101` and `order-102`. Use `24.50` and `11.99` in `TRY` with properties `product_id: "pro_monthly"` and `plan: "pro"`. Flush, wait for acceptance, then replay `order-101`. Expect two purchases totaling 36.49 TRY. Use real store transaction IDs in production and reuse the same ID on the server.
+
+Events queued before first-open confirmation carry the launch ID. Appy preserves the event time for activity reports. Within 24 hours of the first open, an earlier SDK event with a matching ID can count toward acquisition.
+
+## Advertising consent
+
+The tracking switch controls analytics. Disabling it clears queued events and cancels pending retries. Requests already sent can finish. Explicit links still resolve and a pending advertising consent withdrawal can still reach Appy. Enabling tracking starts any skipped first launch, even after a link was resolved. Reapply the current advertising choice after enabling analytics.
+
+
+Available in SDK version 1.1.0. To include eligible installs in advertising conversion delivery, call `setAdConsent` before configuring the SDK when the choice is already available. Call it again when the user's choice changes. The advertising identifier is optional and should only be provided with permission.
+
+```kotlin
+Appy.setAdConsent(userData = hasAdUserDataConsent, advertisingId = permittedGaid)
+```
+
+Pass `userData = false` to revoke advertising user data consent. Advertising personalization is a separate option and defaults to false.
+
 ## API reference
 
 | `Appy` member | Description |
 |---|---|
-| `SDK_VERSION` | `"1.0.0"`, also sent as `X-Appy-SDK: android/1.0.0`. |
+| `SDK_VERSION` | `"1.1.0"`, also sent as `X-Appy-SDK: android/1.1.0`. |
 | `init(context, config)` | Call once from `Application.onCreate`. |
 | `setDeepLinkListener(listener)` | Sets or clears the main-thread `AppyDeepLinkListener`. |
 | `setAttributionListener(listener)` | Sets or clears the main-thread `AppyAttributionListener`. |
@@ -587,6 +606,7 @@ The release AAR contains Appy code; a local AAR does not include its external de
 | `track(name, properties = emptyMap(), revenue = null, currency = null, deduplicationId = null)` | Queues an event. |
 | `setUserId(userId)` | Sets or clears the user id. |
 | `isTrackingEnabled` | Stored opt-out switch, default `true`. |
+| `setAdConsent(userData, personalization, advertisingId)` | Sets advertising consent. Personalization defaults to false. The advertising ID is optional. |
 | `buildLink(slug, parameters = emptyMap()): Uri?` | Builds a share link. |
 | `flush()` | Sends queued events now. |
 
@@ -603,32 +623,9 @@ The release AAR contains Appy code; a local AAR does not include its external de
 
 Every public method is safe to call from any thread and returns immediately. The SDK talks only to `POST /v1/sdk/open` and `POST /v1/sdk/events`, with `Authorization: Bearer <publishableKey>`.
 
-## For maintainers
+## Verify the release
 
-`sdks/android` is a standalone Gradle 8.7 project (Android Gradle Plugin 8.5.2, Kotlin 2.0.21, JDK 17). Kotlin warnings fail the build and `explicitApi()` is on.
-
-```bash
-./gradlew clean :appy-sdk:assembleRelease :appy-sdk:testDebugUnitTest :appy-sdk:lint
-```
-
-The release AAR is `appy-sdk/build/outputs/aar/appy-sdk-release.aar`; hand it out as `appy-sdk-<version>.aar`. The Android-facing code lives in `internal/AndroidPlatform.kt` and the `Uri` conversion in `Appy.kt`; everything else runs on the JVM in unit tests through small seams (`Scheduler`, `Store`, `Transport`, `ReferrerSource`, `MainPoster`, and `Services.openUrl` for opening deferred links). `internal/InstallSource.kt` maps the installer to the ordered referrer sources; supporting another store means a `ReferrerSource` for it in `AndroidPlatform.kt`, a branch in `InstallSource.referrerSources()`, a `<queries>` entry in the manifest and tests in `InstallSourceTest`.
-
-The dex numbers above come from R8 9.0.3 (Android build-tools 36.1.0) at min SDK 21, keeping every public class of `to.appy.sdk`:
-
-```bash
-echo '-keep public class to.appy.sdk.* { public *; }' > keep.pro && echo '-dontwarn **' >> keep.pro
-java -cp $ANDROID_HOME/build-tools/36.1.0/lib/d8.jar com.android.tools.r8.R8 --release --min-api 21 \
-  --output out --pg-conf keep.pro --lib $ANDROID_HOME/platforms/android-34/android.jar --lib kotlin-stdlib-2.0.21.jar \
-  aar/classes.jar installreferrer-2.2/classes.jar
-```
-
-To release: set `appy.version` in `gradle.properties` (it also sets `Appy.SDK_VERSION`) and update `CHANGELOG.md`. The Maven coordinates and the POM's project and SCM URLs are the other `appy.*` properties in the same file. The POM declares the MIT license.
-
-- `./gradlew :appy-sdk:publishReleasePublicationToLocalRepository` writes the AAR, sources and javadoc jars and the POM to `build/local-maven`. The Flutter and React Native wrappers read it while their `native-sdk.json` says `"source": "local"`.
-- `./gradlew :appy-sdk:centralBundle` signs the publication with the key in `APPY_SIGNING_KEY` (ASCII-armored, with `APPY_SIGNING_PASSWORD` and optionally `APPY_SIGNING_KEY_ID`) and zips it in the Maven Central layout to `build/distributions/appy-sdk-<version>-central-bundle.zip`. Keys live in CI secrets or the release machine's keychain, never in the repository.
-- `sdks/scripts/publish-android-central.sh` runs the tests, lint and `centralBundle`, then uploads the bundle to the Central Portal with the user token in `CENTRAL_TOKEN_USERNAME` and `CENTRAL_TOKEN_PASSWORD`. Press **Publish** in the portal once the deployment is validated.
-
-The private monorepo release guide (`sdks/RELEASING.md`) has the one-time setup and the order across all SDKs.
+With JDK 17 and the Android SDK installed, run `./gradlew :appy-sdk:testDebugUnitTest :appy-sdk:lint :appy-sdk:assembleRelease`. For a manual installation, verify the downloaded AAR with `shasum -a 256 -c SHA256SUMS` in the download directory.
 
 ## Third-party licensing
 

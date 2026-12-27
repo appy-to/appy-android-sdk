@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import to.appy.sdk.AppyLogLevel
+import to.appy.sdk.BuildConfig
 
 class LaunchTest {
 
@@ -128,10 +129,10 @@ class LaunchTest {
         assertFalse(open.has("minConfidence"))
         assertEquals("Pixel 8", open.getJSONObject("device").getString("model"))
         assertEquals("231", open.getJSONObject("app").getString("build"))
-        assertEquals("1.0.0", open.getString("sdkVersion"))
+        assertEquals(BuildConfig.SDK_VERSION, open.getString("sdkVersion"))
         val headers = harness.transport.calls.single().headers
         assertEquals("Bearer ${Harness.KEY}", headers["Authorization"])
-        assertEquals("android/1.0.0", headers["X-Appy-SDK"])
+        assertEquals("android/${BuildConfig.SDK_VERSION}", headers["X-Appy-SDK"])
         assertEquals("application/json", headers["Accept"])
 
         val defaults = Harness()

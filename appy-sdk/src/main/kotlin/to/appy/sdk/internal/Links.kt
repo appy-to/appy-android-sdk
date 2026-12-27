@@ -36,7 +36,8 @@ internal object Links {
         }
         val onLinkDomain = host(url)?.let { it in domains } == true
         val slug = if (onLinkDomain) decode(afterScheme(url).substringAfter('/', "").substringBefore('/')) else ""
-        return ResolvedLink(url, null, slug, parameters, isDeferred = false, clickedAt = null)
+        val cleanSlug = slug.trim { it in "\u00a0\u200b\u200c\u200d\u200e\u200f\u2060\ufeff" }
+        return ResolvedLink(url, null, cleanSlug, parameters, isDeferred = false, clickedAt = null)
     }
 
     fun build(domain: String?, slug: String, parameters: Map<String, String>): String? {

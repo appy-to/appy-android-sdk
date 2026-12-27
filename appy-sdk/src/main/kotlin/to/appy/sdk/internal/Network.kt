@@ -30,6 +30,7 @@ internal class Api(
     private val transport: Transport,
     private val scheduler: Scheduler,
     private val log: Logger,
+    private val consentRevision: () -> Long? = { null },
 ) {
     private val headers = mapOf(
         "Authorization" to "Bearer ${settings.key}",
@@ -38,22 +39,37 @@ internal class Api(
         "X-Appy-SDK" to "android/${BuildConfig.SDK_VERSION}",
     )
 
-    fun post(path: String, body: JSONObject, onResult: (HttpResult) -> Unit) = attempt(path, body.toString(), 1, onResult)
+    fun post(path: String, body: JSONObject, retryBody: () -> JSONObject? = { body }, current: () -> Boolean = { true }, onResult: (HttpResult) -> Unit) =
+        attempt(path, body.toString(), 1, retryBody, current, onResult)
 
-    private fun attempt(path: String, payload: String, number: Int, onResult: (HttpResult) -> Unit) {
+    private fun attempt(path: String, payload: String, number: Int, retryBody: () -> JSONObject?, current: () -> Boolean, onResult: (HttpResult) -> Unit) {
         log.debug("POST $path, attempt $number of $MAX_ATTEMPTS")
+        val revision = consentRevision()
         scheduler.io {
+            // IO can wait behind another request after the session has opted out.
+            if (!current()) return@io scheduler.post { onResult(HttpResult(0, "")) }
+            if (revision != consentRevision()) {
+                // Rebuild on the serial scheduler before handing an older grant to IO.
+                return@io scheduler.post {
+                    val refreshed = if (current()) retryBody() else null
+                    if (refreshed == null) onResult(HttpResult(0, ""))
+                    else attempt(path, refreshed.toString(), number, retryBody, current, onResult)
+                }
+            }
             val result = try {
                 transport.post(settings.baseUrl + path, headers, payload)
             } catch (failure: Exception) {
                 log.warning("POST $path failed: ${failure.javaClass.simpleName} ${failure.message.orEmpty()}")
                 HttpResult(0, "")
             }
-            scheduler.post { handle(path, payload, number, result, onResult) }
+            scheduler.post { handle(path, number, result, retryBody, current, onResult) }
         }
     }
 
-    private fun handle(path: String, payload: String, number: Int, result: HttpResult, onResult: (HttpResult) -> Unit) {
+    private fun handle(
+        path: String, number: Int, result: HttpResult, retryBody: () -> JSONObject?, current: () -> Boolean, onResult: (HttpResult) -> Unit,
+    ) {
+        if (!current()) return onResult(result)
         if (!result.ok && result.status != 0) log.error("POST $path returned HTTP ${result.status} ${errorDetail(result.body)}")
         val retryAfter = retryAfterMillis(result)
         val delay = when {
@@ -63,7 +79,10 @@ internal class Api(
             else -> null
         }
         if (delay != null) {
-            scheduler.postDelayed(delay) { attempt(path, payload, number + 1, onResult) }
+            scheduler.postDelayed(delay) {
+                val body = if (current()) retryBody() else null
+                if (body != null) attempt(path, body.toString(), number + 1, retryBody, current, onResult) else onResult(result)
+            }
             return
         }
         if (result.retryable) log.error("POST $path gave up after $number attempt(s)")

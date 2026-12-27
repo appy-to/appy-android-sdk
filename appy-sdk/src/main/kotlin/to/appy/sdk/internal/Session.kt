@@ -16,12 +16,22 @@ internal class Session(
     private enum class Phase { PENDING, COLLECTING, SENT, SKIPPED }
 
     private val store = services.store
-    private val api = Api(settings, services.transport, scheduler, log)
+    private val api = Api(settings, services.transport, scheduler, log) { adConsent?.revision }
     private val installId = store[INSTALL_ID_KEY] ?: UUID.randomUUID().toString().also { store[INSTALL_ID_KEY] = it }
-    private val events = Events(store, api, scheduler, installId, log)
-    private var tracking = store[Engine.TRACKING_KEY] != "false"
+    @Volatile private var tracking = store[Engine.TRACKING_KEY] != "false"
+    @Volatile private var adConsent = AdvertisingConsent.read(store[AD_CONSENT_KEY])
+    private var acknowledgedConsent = store[AD_CONSENT_ACK_KEY]?.toLongOrNull() ?: 0
+    private var consentInFlight: Long? = null
+    private val events = Events(store, api, scheduler, installId, log) {
+        val consent = adConsent
+        val pendingDenial = consent != null && !consent.userData && consent.revision > acknowledgedConsent
+        if (pendingDenial) syncAdConsent()
+        pendingDenial
+    }
     private var userId = store[USER_ID_KEY]
     private var openSent = false
+    private var launchOpenId = store[PENDING_OPEN_KEY] ?: UUID.randomUUID().toString()
+    @Volatile private var trackingGeneration = 0L
     private var phase = Phase.PENDING
     private var generation = 0
     private var launchUrl: String? = null
@@ -41,6 +51,7 @@ internal class Session(
         log.info("Tracking is disabled; the launch open is skipped")
         events.clear()
         skip()
+        syncAdConsent()
     }
 
     fun handleCandidate(url: String) {
@@ -63,7 +74,13 @@ internal class Session(
 
     fun track(name: String, properties: Map<*, *>, revenue: Double?, currency: String?, deduplicationId: String?, trackedAt: Long) {
         if (!tracking) return log.debug("Tracking is disabled; event \"$name\" was dropped")
-        eventJson(name, properties, revenue, currency, deduplicationId, trackedAt, userId, log)?.let(events::add)
+        eventJson(name, properties, revenue, currency, deduplicationId, trackedAt, userId, log)?.let { event ->
+            if (store[FIRST_OPEN_KEY] != "true") {
+                if (store[PENDING_OPEN_KEY] == null) store[PENDING_OPEN_KEY] = launchOpenId
+                event.put("openId", launchOpenId)
+            }
+            events.add(event)
+        }
     }
 
     fun setUserId(id: String?) {
@@ -75,8 +92,14 @@ internal class Session(
 
     fun setTracking(enabled: Boolean) {
         if (enabled == tracking) return
+        if (!enabled) {
+            trackingGeneration++
+            store[PENDING_OPEN_KEY] = null
+            launchOpenId = UUID.randomUUID().toString()
+        }
         tracking = enabled
         store[Engine.TRACKING_KEY] = if (enabled) null else "false"
+        adConsent?.let { setAdConsent(it.userData, it.personalization, it.advertisingId) }
         if (enabled) {
             log.info("Tracking enabled")
             if (phase == Phase.SKIPPED) begin(0)
@@ -84,10 +107,54 @@ internal class Session(
             log.info("Tracking disabled; queued events were cleared")
             events.clear()
             if (phase == Phase.COLLECTING) skip()
+            if (phase == Phase.SENT && store[FIRST_OPEN_KEY] != "true") {
+                generation++
+                launchPending = false
+                launchUrl = null
+                phase = Phase.SKIPPED
+                openSent = false
+            }
         }
     }
 
-    fun flush() = events.flush()
+    fun flush() {
+        syncAdConsent()
+        events.flush()
+    }
+
+    fun setAdConsent(userData: Boolean, personalization: Boolean, advertisingId: String?) {
+        val allowed = tracking && userData
+        val next = AdvertisingConsent(
+            allowed, allowed && personalization, AdvertisingConsent.validId(advertisingId).takeIf { allowed },
+            tracking, adConsent?.revision ?: 0,
+        )
+        if (next != adConsent) {
+            adConsent = next.copy(revision = next.revision + 1)
+            store[AD_CONSENT_KEY] = adConsent?.stored()
+        }
+        syncAdConsent()
+    }
+
+    private fun acknowledgeAdConsent(revision: Long) {
+        if (revision <= acknowledgedConsent) return
+        acknowledgedConsent = revision
+        store[AD_CONSENT_ACK_KEY] = revision.toString()
+    }
+
+    private fun syncAdConsent(allowRevocation: Boolean = false) {
+        val consent = adConsent ?: return
+        if ((store[FIRST_OPEN_KEY] != "true" && !(allowRevocation && !consent.userData)) || consent.revision <= acknowledgedConsent || consentInFlight == consent.revision) return
+        val body = consent.applyTo(JSONObject()
+            .put("installId", installId)
+            .put("firstLaunch", false)
+            .put("device", JSONObject().put("platform", "android"))
+            .put("consentOnly", true))
+        consentInFlight = consent.revision
+        api.post(OPEN_PATH, body, current = { adConsent?.revision == consent.revision }) { result ->
+            if (consentInFlight == consent.revision) consentInFlight = null
+            if (result.ok) acknowledgeAdConsent(consent.revision)
+        }
+    }
 
     private fun begin(linkWaitMillis: Long) {
         val current = ++generation
@@ -118,17 +185,36 @@ internal class Session(
     private fun requestReferrer(current: Int, sources: List<Pair<String, ReferrerSource>>) {
         val (name, source) = sources.first()
         cancelReferrer = source.fetch { value ->
-            scheduler.post { if (current == generation) onSourceReferrer(current, name, value, sources.drop(1)) }
+            val timestamps = source as? ReferrerTimestamps
+            scheduler.post {
+                if (current == generation) {
+                    onSourceReferrer(
+                        current,
+                        name,
+                        value,
+                        timestamps?.clickTimestampSeconds,
+                        timestamps?.installBeginTimestampSeconds,
+                        sources.drop(1),
+                    )
+                }
+            }
         }
     }
 
-    private fun onSourceReferrer(current: Int, name: String, value: String?, fallbacks: List<Pair<String, ReferrerSource>>) {
+    private fun onSourceReferrer(
+        current: Int,
+        name: String,
+        value: String?,
+        clickTs: Long?,
+        installBeginTs: Long?,
+        fallbacks: List<Pair<String, ReferrerSource>>,
+    ) {
         if (!waitingForReferrer) return
         val usable = value?.takeIf { it.isNotBlank() && it.toByteArray().size <= MAX_REFERRER_BYTES }
         log.debug("Install referrer from $name: ${value ?: "unavailable"}")
         if (value != null && usable == null) log.warning("Install referrer from $name is empty or too long and was not sent")
         if (usable == null && fallbacks.isNotEmpty()) return requestReferrer(current, fallbacks)
-        onReferrer(usable?.let { InstallReferrer(it, name) }, timedOut = false)
+        onReferrer(usable?.let { InstallReferrer(it, name, clickTs, installBeginTs) }, timedOut = false)
     }
 
     private fun onReferrer(value: InstallReferrer?, timedOut: Boolean) {
@@ -191,7 +277,7 @@ internal class Session(
     private fun dispatchIfReady() {
         if (phase != Phase.COLLECTING || waitingForLink || waitingForReferrer || resolvingEmailLinks > 0) return
         phase = Phase.SENT
-        open(launchUrl, referrer, launchPending) { events.openGate() }
+        open(launchUrl, referrer, launchPending, isLaunch = true) { events.openGate() }
         sendLaterLinks()
     }
 
@@ -232,27 +318,58 @@ internal class Session(
         delivery.deliver(result)
     }
 
-    private fun open(url: String?, installReferrer: InstallReferrer?, answersLaunch: Boolean, onDone: () -> Unit = {}) {
-        val firstLaunch = nextOpenIsFirstLaunch
-        openSent = true
+    private fun open(url: String?, installReferrer: InstallReferrer?, answersLaunch: Boolean, isLaunch: Boolean = false, onDone: () -> Unit = {}) {
+        val token = trackingGeneration
+        val tracked = tracking
+        val firstLaunch = tracked && nextOpenIsFirstLaunch
+        if (firstLaunch) store[PENDING_OPEN_KEY] = launchOpenId
+        if (tracked) openSent = true else if (url != null) launchAnswered = true
         val (device, app) = services.environment()
         val sentReferrer = installReferrer?.takeIf { firstLaunch }
         val body = JSONObject()
             .put("installId", installId)
+            .put("openId", if (isLaunch) launchOpenId else UUID.randomUUID().toString())
+            .putOpt("wrapper", settings.wrapper)
+            .putOpt("wrapperVersion", settings.wrapperVersion)
             .put("firstLaunch", firstLaunch)
             .putOpt("url", url)
             .putOpt("installReferrer", sentReferrer?.value)
             .putOpt("installReferrerSource", sentReferrer?.source)
+            .putOpt("referrerClickTimestampSeconds", sentReferrer?.clickTimestampSeconds)
+            .putOpt("installBeginTimestampSeconds", sentReferrer?.installBeginTimestampSeconds)
             .putOpt("userId", userId?.takeIf { tracking })
             .put("trackingEnabled", tracking)
             .put("device", device)
             .put("app", app.putOpt("installer", services.install.installer))
             .put("sdkVersion", BuildConfig.SDK_VERSION)
+        var sentConsent = adConsent
+        sentConsent?.applyTo(body)
         if (firstLaunch) settings.metaAppId?.let { appId -> services.metaReferrer(appId)?.let { body.put("metaInstallReferrer", it) } }
         log.debug("Sending open: firstLaunch=$firstLaunch, url=${url ?: "none"}, referrer=${sentReferrer?.source ?: "none"}")
-        api.post(OPEN_PATH, body) { result ->
-            if (result.ok && firstLaunch) store[FIRST_OPEN_KEY] = "true"
+        api.post(OPEN_PATH, body, retryBody = {
+            if (tracked) {
+                sentConsent = adConsent
+                body.remove("advertisingId")
+                sentConsent?.applyTo(body)
+            }
+            body
+        }, current = { tracking == tracked && token == trackingGeneration }) { result ->
+            if (tracked && token != trackingGeneration) {
+                syncAdConsent(allowRevocation = true)
+                if (url != null && (!answersLaunch || !launchAnswered)) {
+                    launchAnswered = true
+                    deliver(localLink(url))
+                }
+                if (phase == Phase.SENT && isLaunch && store[FIRST_OPEN_KEY] == "true") onDone()
+                return@post
+            }
             val response = if (result.ok) parseOpen(result.body) else null
+            if (response != null && firstLaunch) {
+                store[FIRST_OPEN_KEY] = "true"
+                store[PENDING_OPEN_KEY] = null
+            }
+            if (response != null) sentConsent?.let { acknowledgeAdConsent(it.revision) }
+            syncAdConsent()
             when {
                 answersLaunch -> answerLaunch {
                     val link = response?.link ?: url?.let(::localLink)
@@ -292,7 +409,10 @@ internal class Session(
     companion object {
         const val OPEN_PATH: String = "/v1/sdk/open"
         const val INSTALL_ID_KEY: String = "installId"
+        private const val PENDING_OPEN_KEY = "pendingOpenId"
         const val FIRST_OPEN_KEY: String = "firstOpenCompleted"
+        private const val AD_CONSENT_KEY = "adConsent"
+        private const val AD_CONSENT_ACK_KEY = "adConsentAcknowledgedRevision"
         const val USER_ID_KEY: String = "userId"
         const val ATTRIBUTION_KEY: String = "attribution"
         const val REFERRER_TIMEOUT_MILLIS: Long = 3_000

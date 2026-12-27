@@ -159,7 +159,12 @@ internal object AndroidPlatform {
         }
     }
 
-    private class PlayReferrerSource(private val context: Context, private val log: Logger) : ReferrerSource {
+    private class PlayReferrerSource(private val context: Context, private val log: Logger) : ReferrerSource, ReferrerTimestamps {
+        @Volatile override var clickTimestampSeconds: Long? = null
+            private set
+        @Volatile override var installBeginTimestampSeconds: Long? = null
+            private set
+
         override fun fetch(onResult: (String?) -> Unit): () -> Unit {
             val finished = AtomicBoolean()
             val client = runCatching { InstallReferrerClient.newBuilder(context).build() }.getOrNull()
@@ -175,7 +180,14 @@ internal object AndroidPlatform {
             }
             val listener = object : InstallReferrerStateListener {
                 override fun onInstallReferrerSetupFinished(responseCode: Int) = when (responseCode) {
-                    InstallReferrerResponse.OK -> finish(runCatching { client.installReferrer.installReferrer }.getOrNull(), null)
+                    InstallReferrerResponse.OK -> {
+                        val details = runCatching { client.installReferrer }.getOrNull()
+                        val serverClick = details?.referrerClickTimestampServerSeconds?.takeIf { it > 0L }
+                        val serverInstall = details?.installBeginTimestampServerSeconds?.takeIf { it > 0L }
+                        clickTimestampSeconds = serverClick?.takeIf { serverInstall != null }
+                        installBeginTimestampSeconds = serverInstall?.takeIf { serverClick != null }
+                        finish(details?.installReferrer, null)
+                    }
                     InstallReferrerResponse.SERVICE_UNAVAILABLE -> finish(null, "Play Store service unavailable")
                     InstallReferrerResponse.FEATURE_NOT_SUPPORTED -> finish(null, "not supported by this Play Store")
                     InstallReferrerResponse.DEVELOPER_ERROR -> finish(null, "developer error")

@@ -75,8 +75,10 @@ internal class Events(
     private val scheduler: Scheduler,
     private val installId: String,
     private val log: Logger,
+    private val suppressAdDelivery: () -> Boolean = { false },
 ) {
     private val queue: MutableList<JSONObject> = load()
+    @Volatile private var generation = 0L
     private var gateOpen = false
     private var sending = false
     private var flushAgain = false
@@ -113,6 +115,9 @@ internal class Events(
     }
 
     fun clear() {
+        generation++
+        sending = false
+        flushAgain = false
         queue.clear()
         save()
         debounce?.invoke()
@@ -145,7 +150,14 @@ internal class Events(
         sending = true
         flushAgain = false
         val body = JSONObject().put("installId", installId).put("events", JSONArray(batch))
-        api.post(EVENTS_PATH, body) { result -> finished(batch, more, result) }
+        fun applyConsent(): JSONObject {
+            if (suppressAdDelivery()) body.put("suppressAdDelivery", true)
+            return body
+        }
+        val token = generation
+        api.post(EVENTS_PATH, applyConsent(), retryBody = ::applyConsent, current = { token == generation }) { result ->
+            if (token == generation) finished(batch, more, result)
+        }
     }
 
     private fun finished(batch: List<JSONObject>, more: Boolean, result: HttpResult) {
@@ -195,7 +207,7 @@ internal class Events(
         private const val FLUSH_AT = 20
         private const val BATCH_SIZE = 100
         private const val MAX_BATCH_BYTES = 256 * 1_024
-        private const val ENVELOPE_BYTES = 32
+        private const val ENVELOPE_BYTES = 96
         private const val DEBOUNCE_MILLIS = 2_000L
     }
 }

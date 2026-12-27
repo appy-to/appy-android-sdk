@@ -22,7 +22,7 @@ Ensure your project's dependency repositories include `google()` and `mavenCentr
 
 ```kotlin
 dependencies {
-    implementation("to.appy:appy-sdk:1.0.0")
+    implementation("to.appy:appy-sdk:1.1.0")
 }
 ```
 

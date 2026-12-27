@@ -60,6 +60,13 @@ public object Appy {
         engine.setUserId(userId)
     }
 
+    /** Sets the app's advertising choices. Only supply a GAID with the user's permission. */
+    @JvmStatic
+    @JvmOverloads
+    public fun setAdConsent(userData: Boolean, personalization: Boolean = false, advertisingId: String? = null) {
+        engine.setAdConsent(userData, personalization, advertisingId)
+    }
+
     @JvmStatic
     public var isTrackingEnabled: Boolean
         get() = engine.trackingEnabled

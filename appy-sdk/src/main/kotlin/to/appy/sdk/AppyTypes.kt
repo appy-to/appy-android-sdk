@@ -18,6 +18,8 @@ public class AppyConfig @JvmOverloads public constructor(
     public val publishableKey: String,
     public val linkDomains: List<String> = emptyList(),
 ) {
+    public var wrapper: String? = null
+    public var wrapperVersion: String? = null
     public var emailLinkDomains: List<String> = emptyList()
     public var apiBaseUrl: String = "https://api.appy.to"
     public var logLevel: AppyLogLevel = AppyLogLevel.ERROR

@@ -1,6 +1,16 @@
 package to.appy.sdk.internal
 
-internal class InstallReferrer(val value: String, val source: String)
+internal class InstallReferrer(
+    val value: String,
+    val source: String,
+    val clickTimestampSeconds: Long? = null,
+    val installBeginTimestampSeconds: Long? = null,
+)
+
+internal interface ReferrerTimestamps {
+    val clickTimestampSeconds: Long?
+    val installBeginTimestampSeconds: Long?
+}
 
 internal class InstallSource(
     readInstaller: () -> String?,

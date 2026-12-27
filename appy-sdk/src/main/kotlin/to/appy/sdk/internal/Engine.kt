@@ -55,6 +55,8 @@ internal class Settings(config: AppyConfig) {
     val domains: List<String> = config.linkDomains.mapNotNull(Links::normalizeDomain).distinct()
     val emailDomains: List<String> = config.emailLinkDomains.mapNotNull(Links::normalizeDomain).distinct().filter { it !in domains }
     val baseUrl: String = config.apiBaseUrl.trim().trimEnd('/')
+    val wrapper = config.wrapper
+    val wrapperVersion = config.wrapperVersion
     val logLevel: AppyLogLevel = config.logLevel
     val linkWaitMillis: Long = config.launchLinkWaitMillis.coerceAtLeast(0)
     val timeoutMillis: Int = config.requestTimeoutMillis.coerceAtLeast(1)
@@ -154,6 +156,7 @@ internal class Engine(
     private var session: Session? = null
     private var earlyUserId: String? = null
     private var earlyUserIdSet = false
+    private var earlyAdConsent: ((Session) -> Unit)? = null
     private val earlyLinks = ArrayDeque<(Session) -> Unit>()
     private val earlyEvents = ArrayDeque<(Session) -> Unit>()
 
@@ -213,6 +216,14 @@ internal class Engine(
         }
     }
 
+    fun setAdConsent(userData: Boolean, personalization: Boolean, advertisingId: String?) {
+        scheduler.post {
+            val update: (Session) -> Unit = { it.setAdConsent(userData, personalization, advertisingId) }
+            val active = session
+            if (active == null) earlyAdConsent = update else update(active)
+        }
+    }
+
     fun buildLink(slug: String, parameters: Map<String, String>): String? {
         val current = settings
         val link = current?.let { Links.build(it.domains.firstOrNull(), slug, parameters) }
@@ -246,6 +257,8 @@ internal class Engine(
         session = active
         trackingOverride?.let(active::setTracking)
         if (earlyUserIdSet) active.setUserId(earlyUserId)
+        earlyAdConsent?.invoke(active)
+        earlyAdConsent = null
         while (earlyLinks.isNotEmpty()) earlyLinks.removeFirst()(active)
         while (earlyEvents.isNotEmpty()) earlyEvents.removeFirst()(active)
         active.start()

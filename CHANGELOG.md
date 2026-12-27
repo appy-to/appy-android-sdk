@@ -2,7 +2,21 @@
 
 All notable changes to the Appy Android SDK are documented in this file. The SDK follows [Semantic Versioning](https://semver.org).
 
-## 1.0.0 - Unreleased
+## 1.1.0 - 2026-12-27
+
+### Added
+
+- Play Install Referrer click and install start timestamps, when available.
+- Explicit advertising consent, optional app-provided advertising identifiers and consent revocation.
+
+### Fixed
+
+- Stop scheduled retries after tracking is disabled and isolate late responses from new batches.
+- Resolve explicit links while tracking is off. On opt-in, start the first measured launch immediately without routing the same link twice.
+- Associate early events with the first open, preserve purchase timestamps and trim invisible padding around offline link slugs.
+- Skip Meta referrer reads while tracking is off. Preserve the first launch after malformed responses and expose `Appy.setAdConsent` to Java.
+
+## 1.0.0 - 2026-11-02
 
 First release.
 
